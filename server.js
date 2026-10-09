@@ -298,13 +298,13 @@ const PREGAME_CATEGORIES = [
     // parseSeasonAndCareer populates `season` OR `lastSeason`, never both.
     ...family({ page: "01", base: 10, label: "Last Season", group: "Last Season", source: "lastSeason", patterns: TRIOS_MAIN }),
 
-    // Biographical Info (x04__01-07) — last-resort fallback for players with no notable line.
-    // x04__04 is flagged as the default: it is the fullest variant that needs no
-    // drafted/undrafted branch, which we do not resolve from the roster payload yet.
+    // Biographical Info (x04__01-07) — fallback for players with no notable stat
+    // line, and the only thing available for a rookie before their first game.
+    // preferredBioSuffix() picks the variant matching what we know about them.
     { page: "04", suffix: "01", group: "Bio", source: "bio", title: "Draft info, Hometown", stats: [] },
     { page: "04", suffix: "02", group: "Bio", source: "bio", title: "Draft info, College", stats: [] },
     { page: "04", suffix: "03", group: "Bio", source: "bio", title: "Height, Weight, Age, Experience, Hometown", stats: [] },
-    { page: "04", suffix: "04", group: "Bio", source: "bio", title: "Height, Weight, Age, Experience, Draft Info, Hometown", stats: [], fallback: true },
+    { page: "04", suffix: "04", group: "Bio", source: "bio", title: "Height, Weight, Age, Experience, Draft Info, Hometown", stats: [] },
     { page: "04", suffix: "05", group: "Bio", source: "bio", title: "Height, Weight, Age, Experience, Undrafted, Hometown", stats: [] },
     { page: "04", suffix: "06", group: "Bio", source: "bio", title: "Undrafted, College", stats: [] },
     { page: "04", suffix: "07", group: "Bio", source: "bio", title: "Undrafted, Hometown", stats: [] },
@@ -398,18 +398,88 @@ const PREGAME_CATEGORIES = [
 
 // --- PREGAME: FETCH REAL PLAYER DATA FROM ESPN ---
 async function fetchPlayerStats(athleteId) {
+    const base = `https://site.web.api.espn.com/apis/common/v3/sports/basketball/${LEAGUE}/athletes/${athleteId}`;
     try {
-        const [statsRes, logRes] = await Promise.all([
-            fetch(`https://site.web.api.espn.com/apis/common/v3/sports/basketball/${LEAGUE}/athletes/${athleteId}/stats`),
-            fetch(`https://site.web.api.espn.com/apis/common/v3/sports/basketball/${LEAGUE}/athletes/${athleteId}/gamelog`)
+        const [statsRes, logRes, bioRes] = await Promise.all([
+            fetch(`${base}/stats`),
+            fetch(`${base}/gamelog`),
+            // College only lives on the athlete root — the roster payload returns
+            // an empty college object. Failing this shouldn't lose the player.
+            fetch(base).catch(() => null)
         ]);
         const statsData = await statsRes.json();
         const logData = await logRes.json();
-        return { statsData, logData };
+        let bioData = null;
+        if (bioRes && bioRes.ok) {
+            try { bioData = await bioRes.json(); } catch (e) { bioData = null; }
+        }
+        return { statsData, logData, bioData };
     } catch (err) {
         console.error(`Failed to fetch stats for athlete ${athleteId}:`, err.message);
         return null;
     }
+}
+
+// --- PREGAME: BIO FACTS FOR THE x04 LOWER-THIRDS ---
+// Split across two payloads: the athlete root has college and the ready-made
+// display strings, the roster entry has draft and birthplace as structured data.
+function parseBio(bioData, rosterAthlete) {
+    const a = (bioData && (bioData.athlete || bioData)) || {};
+    const r = rosterAthlete || {};
+
+    const college = (a.college && (a.college.shortName || a.college.name)) || null;
+    const draft = a.displayDraft || (r.draft && r.draft.displayText) || null;
+    const hometown = a.displayBirthPlace || (r.birthPlace
+        ? [r.birthPlace.city, r.birthPlace.state || r.birthPlace.country].filter(Boolean).join(', ')
+        : null);
+
+    const years = r.experience && typeof r.experience.years === 'number' ? r.experience.years : null;
+    const experience = a.displayExperience || (years === null ? null : (years === 0 ? 'Rookie' : `${years} yrs`));
+
+    return {
+        college,
+        draft,
+        hometown,
+        experience,
+        height: a.displayHeight || r.displayHeight || null,
+        weight: a.displayWeight || r.displayWeight || null,
+        age: a.age != null ? a.age : (r.age != null ? r.age : null),
+        // ESPN simply omits draft data for undrafted players
+        drafted: !!draft,
+        isRookie: /rookie/i.test(experience || '') || years === 0
+    };
+}
+
+// Which x04 variant fits what we actually know. Rookies lead with school and
+// draft year — before a debut that IS the story — while veterans get the fuller
+// height/weight/age/experience line.
+function preferredBioSuffix(bio) {
+    if (!bio) return "04";
+    if (bio.isRookie) {
+        if (bio.college) return bio.drafted ? "02" : "06";  // Draft info, College | Undrafted, College
+        return bio.drafted ? "01" : "07";                   // Draft info, Hometown | Undrafted, Hometown
+    }
+    if (bio.drafted) return "04";   // Ht, Wt, Age, Exp, Draft Info, Hometown
+    if (bio.hometown) return "05";  // Ht, Wt, Age, Exp, Undrafted, Hometown
+    return "03";                    // Ht, Wt, Age, Exp, Hometown
+}
+
+// Fill a bio category's description with the player's real values, following
+// whatever that variant's title promises.
+function bioDesc(title, bio) {
+    if (!bio) return title;
+    const parts = [];
+    if (/height/i.test(title)) {
+        if (bio.height) parts.push(bio.height);
+        if (bio.weight) parts.push(bio.weight);
+        if (bio.age != null) parts.push(`age ${bio.age}`);
+        if (bio.experience) parts.push(bio.experience);
+    }
+    if (/draft info/i.test(title) && bio.draft) parts.push(bio.draft);
+    if (/undrafted/i.test(title)) parts.push('Undrafted');
+    if (/college/i.test(title) && bio.college) parts.push(bio.college);
+    if (/hometown/i.test(title) && bio.hometown) parts.push(bio.hometown);
+    return parts.length ? parts.join(' / ') : title;
 }
 
 // ESPN labels a season by the year it ENDS in (2025-26 => 2026). The NBA season
@@ -545,13 +615,15 @@ function parseLast5AndLastGame(logData, opponentAbbrev) {
 }
 
 // --- PREGAME: SCORE CATEGORIES FOR A PLAYER ---
-function scoreCategories(season, lastSeason, career, last5, lastGame, lastVsOpp, teamPrefix, jersey) {
+function scoreCategories(season, lastSeason, career, last5, lastGame, lastVsOpp, teamPrefix, jersey, bio) {
     // `ref` is the player's own baseline — this season once there's a sample,
     // otherwise last season. Everything that asks "is this better than usual?"
     // compares against it.
     const ref = season || lastSeason;
     const refLabel = season ? "Season" : "Last Season";
-    if (!ref) return [];
+    // No early return on a missing `ref`: a rookie has no averages anywhere, and
+    // the bio line below is the only thing there is to say about them. Every stat
+    // category skips on its own because its source is null.
 
     // How impressive a stat value is (used for base scoring)
     // Percentage stats score LOWER — they're easy for everyone to hit and
@@ -614,9 +686,9 @@ function scoreCategories(season, lastSeason, career, last5, lastGame, lastVsOpp,
         if (cat.source === "bio") {
             scored.push({
                 ...cat,
-                score: cat.fallback ? 0.6 : 0.5,
+                score: cat.suffix === preferredBioSuffix(bio) ? 0.6 : 0.5,
                 code: codeFor(cat),
-                desc: cat.title.split(' - ')[1] || cat.title
+                desc: bioDesc(cat.title, bio)
             });
             continue;
         }
@@ -859,6 +931,15 @@ function pickBestCategories(scoredCategories) {
         picked.push(cat);
     }
 
+    // Bio-only (a rookie before their first game): one line, not a pair of
+    // near-identical bio variants.
+    if (picked.length === 0) {
+        const only = scoredCategories
+            .filter(c => c.group === "Bio")
+            .sort((a, b) => b.score - a.score)[0];
+        return only ? [{ code: only.code, title: only.title, desc: only.desc }] : [];
+    }
+
     // Fallback: if still under 2, add Bio
     while (picked.length < 2) {
         const bio = scoredCategories.find(c => c.group === "Bio" && !picked.includes(c));
@@ -931,12 +1012,19 @@ app.get('/api/pregame', async (req, res) => {
                     const { season, lastSeason, career } = parseSeasonAndCareer(playerData.statsData);
                     const { last5, lastGame, lastVsOpp } = parseLast5AndLastGame(playerData.logData, opponentAbbrev);
 
+                    const bio = parseBio(playerData.bioData, ath);
+
                     // Whichever averages tier is live — this season once there's a
                     // sample, last season before that (so game one still works).
                     const baseline = season || lastSeason;
-                    if (!baseline || (baseline.GP || 0) < 5) return null;
+                    const hasAverages = !!baseline && (baseline.GP || 0) >= MIN_SEASON_GP;
 
-                    const scored = scoreCategories(season, lastSeason, career, last5, lastGame, lastVsOpp, teamPrefix, jerseyStr);
+                    // A rookie has no averages in either tier, but school and draft
+                    // year are exactly what you want on a debut, so let them through
+                    // for a bio lower-third. Anyone else without numbers is noise.
+                    if (!hasAverages && !bio.isRookie) return null;
+
+                    const scored = scoreCategories(season, lastSeason, career, last5, lastGame, lastVsOpp, teamPrefix, jerseyStr, bio);
                     const storylines = pickBestCategories(scored);
 
                     if (storylines.length === 0) return null;
