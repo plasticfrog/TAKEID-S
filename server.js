@@ -614,6 +614,59 @@ function parseLast5AndLastGame(logData, opponentAbbrev) {
     return { last5, lastGame, lastVsOpp, last5Raw };
 }
 
+// --- PREGAME: CALIFORNIA CONNECTION ---
+// Not a category of its own in the playbook, so a California tie rides on the
+// bio variant that actually surfaces it: a Hometown line for a player from
+// California, a College line for one who played there.
+//
+// ESPN's college object carries no state, and its naming is inconsistent
+// ("Fresno St", not "Fresno State"), so names are normalized and matched
+// against this list. Normalization folds "State" to "St", drops punctuation
+// and lowercases, so either spelling resolves.
+const CA_COLLEGES = new Set([
+    "ucla", "usc", "southern california", "stanford", "california", "cal",
+    "san diego st", "san jose st", "fresno st", "sacramento st", "long beach st",
+    "cal st fullerton", "csu fullerton", "cal st northridge", "csu northridge",
+    "cal st bakersfield", "csu bakersfield", "cal poly", "cal baptist",
+    "california baptist", "uc irvine", "uc davis", "uc riverside",
+    "uc santa barbara", "uc san diego", "saint marys", "st marys",
+    "santa clara", "san francisco", "pepperdine", "loyola marymount",
+    "san diego", "pacific"
+]);
+
+function normalizeCollege(name) {
+    return String(name || '')
+        .toLowerCase()
+        .replace(/[.'’]/g, '')
+        .replace(/\buniversity\b/g, '')
+        .replace(/\bstate\b/g, 'st')
+        .replace(/\s+/g, ' ')
+        .trim();
+}
+
+// Which bio variant to surface for a California player, or null for everyone else.
+function californiaTie(bio) {
+    if (!bio) return null;
+    const fromCA = /,\s*(CA|California)\s*$/i.test(bio.hometown || '');
+    const collegeInCA = !!bio.college && CA_COLLEGES.has(normalizeCollege(bio.college));
+    if (!fromCA && !collegeInCA) return null;
+
+    // Plenty of players are both. Being from California reads as the stronger
+    // local story, so it wins the slot — swap PREFER to "college" to flip that.
+    const PREFER = "hometown";
+    const kind = (fromCA && collegeInCA) ? PREFER : (fromCA ? "hometown" : "college");
+
+    return {
+        kind,
+        // Hometown-bearing variants: x04__01 drafted / x04__07 undrafted
+        // College-bearing variants:  x04__02 drafted / x04__06 undrafted
+        suffix: kind === "hometown"
+            ? (bio.drafted ? "01" : "07")
+            : (bio.drafted ? "02" : "06"),
+        detail: kind === "hometown" ? bio.hometown : bio.college
+    };
+}
+
 // --- PREGAME: SCORE CATEGORIES FOR A PLAYER ---
 function scoreCategories(season, lastSeason, career, last5, lastGame, lastVsOpp, teamPrefix, jersey, bio) {
     // `ref` is the player's own baseline — this season once there's a sample,
@@ -848,7 +901,7 @@ function scoreCategories(season, lastSeason, career, last5, lastGame, lastVsOpp,
 
 // --- PREGAME: PICK BEST 2-3 CATEGORIES ---
 // Priority: Last vs Opp > Last Game > Last 5 > Career > Season > Bio
-function pickBestCategories(scoredCategories) {
+function pickBestCategories(scoredCategories, bio) {
     if (scoredCategories.length === 0) return [];
 
     const groupPriority = { "Last vs Opp": 0, "Last Game": 1, "Last 5": 2, "Career": 3, "Season": 4, "Last Season": 4, "Bio": 5 };
@@ -937,21 +990,38 @@ function pickBestCategories(scoredCategories) {
         const only = scoredCategories
             .filter(c => c.group === "Bio")
             .sort((a, b) => b.score - a.score)[0];
-        return only ? [{ code: only.code, title: only.title, desc: only.desc }] : [];
+        return withCalifornia(only ? [only] : [], scoredCategories, bio);
     }
 
     // Fallback: if still under 2, add Bio
     while (picked.length < 2) {
-        const bio = scoredCategories.find(c => c.group === "Bio" && !picked.includes(c));
-        if (bio) picked.push(bio);
+        const fallbackBio = scoredCategories.find(c => c.group === "Bio" && !picked.includes(c));
+        if (fallbackBio) picked.push(fallbackBio);
         else break;
     }
 
-    return picked.slice(0, 3).map(c => ({
-        code: c.code,
-        title: c.title,
-        desc: c.desc
-    }));
+    return withCalifornia(picked.slice(0, 3), scoredCategories, bio);
+}
+
+// Append the California item as an extra slot beyond the usual three. Skipped
+// when the picks already include that exact bio line, so it never doubles up.
+function withCalifornia(chosen, scoredCategories, bio) {
+    const out = chosen.map(c => ({ code: c.code, title: c.title, desc: c.desc }));
+
+    const tie = californiaTie(bio);
+    if (!tie) return out;
+
+    const cat = scoredCategories.find(c =>
+        c.group === "Bio" && c.page === "04" && c.suffix === tie.suffix);
+    if (!cat || out.some(o => o.code === cat.code)) return out;
+
+    out.push({
+        code: cat.code,
+        title: cat.title,
+        desc: cat.desc,
+        tag: tie.kind === "hometown" ? `From ${tie.detail}` : `Played at ${tie.detail}`
+    });
+    return out;
 }
 
 // --- API ENDPOINTS ---
@@ -1021,11 +1091,14 @@ app.get('/api/pregame', async (req, res) => {
 
                     // A rookie has no averages in either tier, but school and draft
                     // year are exactly what you want on a debut, so let them through
-                    // for a bio lower-third. Anyone else without numbers is noise.
-                    if (!hasAverages && !bio.isRookie) return null;
+                    // for a bio lower-third. A California tie is its own story and
+                    // would otherwise be dropped before it's ever checked — a local
+                    // kid on a two-way deal is precisely the case it's for.
+                    // Anyone else without numbers is noise.
+                    if (!hasAverages && !bio.isRookie && !californiaTie(bio)) return null;
 
                     const scored = scoreCategories(season, lastSeason, career, last5, lastGame, lastVsOpp, teamPrefix, jerseyStr, bio);
-                    const storylines = pickBestCategories(scored);
+                    const storylines = pickBestCategories(scored, bio);
 
                     if (storylines.length === 0) return null;
 

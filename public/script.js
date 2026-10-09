@@ -70,9 +70,9 @@ document.getElementById('pregameBtn').addEventListener('click', async () => {
             
             team.players.forEach(p => {
                 const storiesHtml = p.storylines.map(s => `
-                    <div class="match-badge compact-badge" onclick="cycleBadge(this)">
+                    <div class="match-badge compact-badge${s.tag ? ' badge-ca' : ''}" onclick="cycleBadge(this)">
                         <div class="badge-row">
-                            <span class="match-cat"><b>${s.title}</b>: ${s.desc}</span>
+                            <span class="match-cat">${s.tag ? `<span class="ca-chip">CA</span>` : ''}<b>${s.title}</b>: ${s.desc}${s.tag ? ` <i>(${s.tag})</i>` : ''}</span>
                             <span class="match-id">${s.code}</span>
                         </div>
                     </div>

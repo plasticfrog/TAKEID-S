@@ -42,6 +42,11 @@ button { cursor: pointer; } button:hover { background: #eee; }
 
 /* TIGHTER BADGES */
 .match-badge { display: flex; flex-direction: column; background: #f8f9fa; border: 1px solid #eee; border-radius: 3px; padding: 3px 5px; font-size: 0.9em; cursor: pointer; user-select: none; transition: background-color 0.15s, border-color 0.15s; }
+/* California connection — an extra 4th item, flagged so it reads at a glance.
+   Declared before the green/red states so click-to-cycle still overrides it. */
+.match-badge.badge-ca { background: #fff6e5; border-color: #f0ad4e; }
+.match-badge.badge-ca i { color: #8a6d3b; font-style: normal; }
+.ca-chip { display: inline-block; background: #f0ad4e; color: #4a3000; font-weight: bold; font-size: 0.8em; border-radius: 3px; padding: 0 4px; margin-right: 4px; vertical-align: 1px; }
 .match-badge.badge-green { background: #d4edda; border-color: #28a745; }
 .match-badge.badge-green .match-id { color: #155724; }
 .match-badge.badge-red { background: #f8d7da; border-color: #dc3545; }
