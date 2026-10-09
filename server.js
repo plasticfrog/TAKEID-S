@@ -191,76 +191,208 @@ function getDynamicStatString(stats, topMatches) {
     return parts.join(', ');
 }
 
-// --- PREGAME: CATEGORY TEMPLATES (full reference sheet) ---
-// Priority groups: higher-priority groups get picked first, Season is fallback
+// --- PREGAME: TAKE ID LIBRARY (transcribed from "SR NBA Playbook Library") ---
+//
+// Take ID shape:  <team><page><jersey><suffix>
+//   team   = 1 (away) or 2 (home)   -- the "x" in the playbook
+//   page   = 00 / 01 / 02 / 03 / 04 -- the middle pair in "x00__00"
+//   jersey = jersey number, zero-padded to 2 digits ("__" in the playbook)
+//   suffix = the trailing 2-digit category number
+//
+// e.g. away team, #23, "Last 5 Games - pts/rbs/ast" (x00__20) => 1 + 00 + 23 + 20 = 1002320
+//
+// `source` names the parsed data a category needs. Entries with source: null are
+// transcribed from the playbook for reference and are skipped by the scorer until
+// the matching data is pulled from ESPN — see the note on each family.
+
+// The 10 standard stat trios the playbook repeats for each timeframe (suffix base + 0-9)
+const TRIOS_MAIN = [
+    { t: "pts/rbs/ast",     stats: ["PTS","REB","AST"] },
+    { t: "pts/rbs/fg%",     stats: ["PTS","REB","FG%"] },
+    { t: "pts/ast/stl",     stats: ["PTS","AST","STL"] },
+    { t: "fg%/ft%/3-pt%",   stats: ["FG%","FT%","3P%"] },
+    { t: "min/pts/rbs",     stats: ["MIN","PTS","REB"] },
+    { t: "min/pts/ast",     stats: ["MIN","PTS","AST"] },
+    { t: "pts/fg%/ft%",     stats: ["PTS","FG%","FT%"] },
+    { t: "pts/ast/fg%",     stats: ["PTS","AST","FG%"] },
+    { t: "ast/stl/to",      stats: ["AST","STL","TO"] },
+    { t: "pts/fg%/3pt%",    stats: ["PTS","FG%","3P%"] },
+];
+
+// The 10 "Additional ..." trios (the page-01 families)
+const TRIOS_ADDITIONAL = [
+    { t: "pts/ast/reb",     stats: ["PTS","AST","REB"] },
+    { t: "pts/ast/to",      stats: ["PTS","AST","TO"] },
+    { t: "pts/reb/blk",     stats: ["PTS","REB","BLK"] },
+    { t: "min/pts/fg%",     stats: ["MIN","PTS","FG%"] },
+    { t: "min/pts/to",      stats: ["MIN","PTS","TO"] },
+    { t: "pts/reb/to",      stats: ["PTS","REB","TO"] },
+    { t: "pts/reb/3pt%",    stats: ["PTS","REB","3P%"] },
+    { t: "pts/ast/3pt%",    stats: ["PTS","AST","3P%"] },
+    { t: "pts/reb/ft%",     stats: ["PTS","REB","FT%"] },
+    { t: "pts/ast/ft%",     stats: ["PTS","AST","FT%"] },
+];
+
+// Single-game lines (the Last Game families, suffix base + 0-4)
+const GAME_MAIN = [
+    { t: "pts/reb/ast/min",       stats: ["PTS","REB","AST","MIN"] },
+    { t: "pts/fgm-fga/reb/min",   stats: ["PTS","FG","REB","MIN"] },
+    { t: "pts/fgm-fga/ast/min",   stats: ["PTS","FG","AST","MIN"] },
+    { t: "fgm-fga/ftm-fta/pts",   stats: ["FG","FT","PTS"] },
+    { t: "fgm-fga/3ptm-3pta/pts", stats: ["FG","3PT","PTS"] },
+];
+
+// "Additional" single-game lines (suffix base + 0-9)
+const GAME_ADDITIONAL = [
+    { t: "pts/ast/reb",           stats: ["PTS","AST","REB"] },
+    { t: "pts/reb/fgm-fga",       stats: ["PTS","REB","FG"] },
+    { t: "pts/ast/stl",           stats: ["PTS","AST","STL"] },
+    { t: "min/pts/fgm-fga",       stats: ["MIN","PTS","FG"] },
+    { t: "min/pts/reb",           stats: ["MIN","PTS","REB"] },
+    { t: "min/pts/ast",           stats: ["MIN","PTS","AST"] },
+    { t: "pts/ast/fgm-fga",       stats: ["PTS","AST","FG"] },
+    { t: "pts/ast/to",            stats: ["PTS","AST","TO"] },
+    { t: "pts/fgm-fga/ftm-fta",   stats: ["PTS","FG","FT"] },
+    { t: "pts/fgm-fga/3ptm-3pta", stats: ["PTS","FG","3PT"] },
+];
+
+// Expand one playbook family into category entries. `base` is the family's first
+// suffix; entries count up from there in playbook order.
+function family({ page, base, label, group, source, patterns }) {
+    return patterns.map((p, i) => ({
+        page,
+        suffix: String(base + i).padStart(2, '0'),
+        group,
+        source,
+        title: `${label} - ${p.t}`,
+        stats: p.stats,
+    }));
+}
+
 const PREGAME_CATEGORIES = [
-    // Last 5 Games (20-29) — HIGH PRIORITY (recent trends)
-    { suffix: "20", group: "Last 5", title: "Last 5 Games - pts/rbs/ast", stats: ["PTS","REB","AST"] },
-    { suffix: "21", group: "Last 5", title: "Last 5 Games - pts/rbs/fg%", stats: ["PTS","REB","FG%"] },
-    { suffix: "22", group: "Last 5", title: "Last 5 Games - pts/ast/stl", stats: ["PTS","AST","STL"] },
-    { suffix: "23", group: "Last 5", title: "Last 5 Games - fg%/ft%/3-pt%", stats: ["FG%","FT%","3P%"] },
-    { suffix: "24", group: "Last 5", title: "Last 5 Games - min/pts/rbs", stats: ["MIN","PTS","REB"] },
-    { suffix: "25", group: "Last 5", title: "Last 5 Games - min/pts/ast", stats: ["MIN","PTS","AST"] },
-    { suffix: "26", group: "Last 5", title: "Last 5 Games - pts/fg%/ft%", stats: ["PTS","FG%","FT%"] },
-    { suffix: "27", group: "Last 5", title: "Last 5 Games - pts/ast/fg%", stats: ["PTS","AST","FG%"] },
-    { suffix: "28", group: "Last 5", title: "Last 5 Games - ast/stl/to", stats: ["AST","STL","TO"] },
-    { suffix: "29", group: "Last 5", title: "Last 5 Games - pts/fg%/3pt%", stats: ["PTS","FG%","3P%"] },
-    // Last Game (x00__50-54) — HIGH PRIORITY (standout performances)
-    { suffix: "50", group: "Last Game", title: "Last Game - pts/reb/ast/min", stats: ["PTS","REB","AST","MIN"] },
-    { suffix: "51", group: "Last Game", title: "Last Game - pts/fgm-fga/reb/min", stats: ["PTS","FG","REB","MIN"] },
-    { suffix: "52", group: "Last Game", title: "Last Game - pts/fgm-fga/ast/min", stats: ["PTS","FG","AST","MIN"] },
-    { suffix: "53", group: "Last Game", title: "Last Game - fgm-fga/ftm-fta/pts", stats: ["FG","FT","PTS"] },
-    { suffix: "54", group: "Last Game", title: "Last Game - fgm-fga/3ptm-3pta/pts", stats: ["FG","3PT","PTS"] },
-    // Additional Last Game (x01__50-59)
-    { suffix: "1_50", group: "Last Game", title: "Last Game - pts/reb/ast", stats: ["PTS","REB","AST"] },
-    { suffix: "1_51", group: "Last Game", title: "Last Game - pts/reb/fgm-fga", stats: ["PTS","REB","FG"] },
-    { suffix: "1_52", group: "Last Game", title: "Last Game - pts/ast/stl", stats: ["PTS","AST","STL"] },
-    { suffix: "1_55", group: "Last Game", title: "Last Game - min/pts/ast", stats: ["MIN","PTS","AST"] },
-    { suffix: "1_56", group: "Last Game", title: "Last Game - pts/ast/fgm-fga", stats: ["PTS","AST","FG"] },
-    { suffix: "1_57", group: "Last Game", title: "Last Game - pts/ast/to", stats: ["PTS","AST","TO"] },
-    // Career Averages (80-89) — MEDIUM PRIORITY (notable career numbers)
-    { suffix: "80", group: "Career", title: "Career - pts/rbs/ast", stats: ["PTS","REB","AST"] },
-    { suffix: "81", group: "Career", title: "Career - pts/rbs/fg%", stats: ["PTS","REB","FG%"] },
-    { suffix: "82", group: "Career", title: "Career - pts/ast/stl", stats: ["PTS","AST","STL"] },
-    { suffix: "83", group: "Career", title: "Career - fg%/ft%/3-pt%", stats: ["FG%","FT%","3P%"] },
-    { suffix: "84", group: "Career", title: "Career - min/pts/rbs", stats: ["MIN","PTS","REB"] },
-    { suffix: "85", group: "Career", title: "Career - min/pts/ast", stats: ["MIN","PTS","AST"] },
-    { suffix: "86", group: "Career", title: "Career - pts/fg%/ft%", stats: ["PTS","FG%","FT%"] },
-    { suffix: "87", group: "Career", title: "Career - pts/ast/fg%", stats: ["PTS","AST","FG%"] },
-    { suffix: "88", group: "Career", title: "Career - ast/stl/to", stats: ["AST","STL","TO"] },
-    { suffix: "89", group: "Career", title: "Career - pts/fg%/3pt%", stats: ["PTS","FG%","3P%"] },
-    // Last Game vs Opponent (x00__55-59) — HIGH PRIORITY if data available
-    { suffix: "55", group: "Last vs Opp", title: "Last Game vs. Opp - pts/reb/ast/min", stats: ["PTS","REB","AST","MIN"] },
-    { suffix: "56", group: "Last vs Opp", title: "Last Game vs. Opp - pts/fgm-fga/reb/min", stats: ["PTS","FG","REB","MIN"] },
-    { suffix: "57", group: "Last vs Opp", title: "Last Game vs. Opp - pts/fgm-fga/ast/smin", stats: ["PTS","FG","AST","MIN"] },
-    { suffix: "58", group: "Last vs Opp", title: "Last Game vs. Opp - fgm-fga/ftm-fta/pts", stats: ["FG","FT","PTS"] },
-    { suffix: "59", group: "Last vs Opp", title: "Last Game vs. Opp - fgm-fga/3ptm-3pta/pts", stats: ["FG","3PT","PTS"] },
-    // Bio (77-79)
-    { suffix: "77", group: "Bio", title: "Bio - Age/Ht/Wt/College/Years Pro", stats: [] },
-    { suffix: "78", group: "Bio", title: "Draft - Team/Year/Round/College/Pick", stats: [] },
-    { suffix: "79", group: "Bio", title: "Experience - NBA Exp/Team Exp", stats: [] },
-    // Season Averages (00-09) — LOWEST PRIORITY (fallback only)
-    { suffix: "00", group: "Season", title: "Season - pts/rbs/ast", stats: ["PTS","REB","AST"] },
-    { suffix: "01", group: "Season", title: "Season - pts/rbs/fg%", stats: ["PTS","REB","FG%"] },
-    { suffix: "02", group: "Season", title: "Season - pts/ast/stl", stats: ["PTS","AST","STL"] },
-    { suffix: "03", group: "Season", title: "Season - fg%/ft%/3-pt%", stats: ["FG%","FT%","3P%"] },
-    { suffix: "04", group: "Season", title: "Season - min/pts/rbs", stats: ["MIN","PTS","REB"] },
-    { suffix: "05", group: "Season", title: "Season - min/pts/ast", stats: ["MIN","PTS","AST"] },
-    { suffix: "06", group: "Season", title: "Season - pts/fg%/ft%", stats: ["PTS","FG%","FT%"] },
-    { suffix: "07", group: "Season", title: "Season - pts/ast/fg%", stats: ["PTS","AST","FG%"] },
-    { suffix: "08", group: "Season", title: "Season - ast/stl/to", stats: ["AST","STL","TO"] },
-    { suffix: "09", group: "Season", title: "Season - pts/fg%/3pt%", stats: ["PTS","FG%","3P%"] },
-    // Additional Season Averages (x01__00-09)
-    { suffix: "1_00", group: "Season", title: "Season - pts/ast/reb", stats: ["PTS","AST","REB"] },
-    { suffix: "1_01", group: "Season", title: "Season - pts/ast/to", stats: ["PTS","AST","TO"] },
-    { suffix: "1_02", group: "Season", title: "Season - pts/reb/blk", stats: ["PTS","REB","BLK"] },
-    { suffix: "1_03", group: "Season", title: "Season - min/pts/fg%", stats: ["MIN","PTS","FG%"] },
-    { suffix: "1_04", group: "Season", title: "Season - min/pts/to", stats: ["MIN","PTS","TO"] },
-    { suffix: "1_05", group: "Season", title: "Season - pts/reb/to", stats: ["PTS","REB","TO"] },
-    { suffix: "1_06", group: "Season", title: "Season - pts/reb/3pt%", stats: ["PTS","REB","3P%"] },
-    { suffix: "1_07", group: "Season", title: "Season - pts/ast/3pt%", stats: ["PTS","AST","3P%"] },
-    { suffix: "1_08", group: "Season", title: "Season - pts/reb/ft%", stats: ["PTS","REB","FT%"] },
-    { suffix: "1_09", group: "Season", title: "Season - pts/ast/ft%", stats: ["PTS","AST","FT%"] },
+    // =========================================================================
+    // WIRED UP — the scorer has parsed data for these
+    // =========================================================================
+
+    // Last 5 Games (x00__20-29) — HIGH PRIORITY (recent trends)
+    ...family({ page: "00", base: 20, label: "Last 5 Games", group: "Last 5", source: "last5", patterns: TRIOS_MAIN }),
+
+    // Last Game Stats (x00__50-54) + Additional Last Game Stats (x01__50-59)
+    ...family({ page: "00", base: 50, label: "Last Game", group: "Last Game", source: "lastGame", patterns: GAME_MAIN }),
+    ...family({ page: "01", base: 50, label: "Last Game", group: "Last Game", source: "lastGame", patterns: GAME_ADDITIONAL }),
+
+    // Last Game vs. Opponent (x00__55-59) + Additional (x01__60-69)
+    // NOTE: playbook has a typo on x00__57 ("ast/smin"); corrected to min here.
+    ...family({ page: "00", base: 55, label: "Last Game vs. Opp", group: "Last vs Opp", source: "lastVsOpp", patterns: GAME_MAIN }),
+    ...family({ page: "01", base: 60, label: "Last Game vs. Opp", group: "Last vs Opp", source: "lastVsOpp", patterns: GAME_ADDITIONAL }),
+
+    // Career Averages (x00__80-89)
+    ...family({ page: "00", base: 80, label: "Career", group: "Career", source: "career", patterns: TRIOS_MAIN }),
+
+    // Season Averages (x00__00-09) + Additional Season Averages (x01__00-09) — fallback
+    ...family({ page: "00", base: 0, label: "Season", group: "Season", source: "season", patterns: TRIOS_MAIN }),
+    ...family({ page: "01", base: 0, label: "Season", group: "Season", source: "season", patterns: TRIOS_ADDITIONAL }),
+
+    // Biographical Info (x04__01-07) — last-resort fallback for players with no notable line.
+    // x04__04 is flagged as the default: it is the fullest variant that needs no
+    // drafted/undrafted branch, which we do not resolve from the roster payload yet.
+    { page: "04", suffix: "01", group: "Bio", source: "bio", title: "Draft info, Hometown", stats: [] },
+    { page: "04", suffix: "02", group: "Bio", source: "bio", title: "Draft info, College", stats: [] },
+    { page: "04", suffix: "03", group: "Bio", source: "bio", title: "Height, Weight, Age, Experience, Hometown", stats: [] },
+    { page: "04", suffix: "04", group: "Bio", source: "bio", title: "Height, Weight, Age, Experience, Draft Info, Hometown", stats: [], fallback: true },
+    { page: "04", suffix: "05", group: "Bio", source: "bio", title: "Height, Weight, Age, Experience, Undrafted, Hometown", stats: [] },
+    { page: "04", suffix: "06", group: "Bio", source: "bio", title: "Undrafted, College", stats: [] },
+    { page: "04", suffix: "07", group: "Bio", source: "bio", title: "Undrafted, Hometown", stats: [] },
+
+    // =========================================================================
+    // REFERENCE ONLY — transcribed from the playbook, no data source yet.
+    // These are skipped by scoreCategories (source: null) so they can never emit
+    // an ID backed by numbers we have not actually fetched.
+    // =========================================================================
+
+    // This Month (x00__10-19) — needs the game log filtered to the current month
+    ...family({ page: "00", base: 10, label: "This Month", group: "This Month", source: null, patterns: TRIOS_MAIN }),
+
+    // Last Season (x01__10-19) — the ESPN averages payload already carries prior
+    // season rows; parseSeasonAndCareer only keeps the latest one
+    ...family({ page: "01", base: 10, label: "Last Season", group: "Last Season", source: null, patterns: TRIOS_MAIN }),
+
+    // Career vs. Opponent (x00__30-39) + Additional (x01__30-39) — needs career splits by team
+    ...family({ page: "00", base: 30, label: "Career vs. Opp", group: "Career vs Opp", source: null, patterns: TRIOS_MAIN }),
+    ...family({ page: "01", base: 30, label: "Career vs. Opp", group: "Career vs Opp", source: null, patterns: TRIOS_ADDITIONAL }),
+
+    // Current Homestand (x00__40-49) — needs the team schedule to find homestand bounds
+    ...family({ page: "00", base: 40, label: "Current Homestand", group: "Homestand", source: null, patterns: TRIOS_MAIN }),
+
+    // Home vs. Road Comparisons (x00__60-63) — needs home/road splits
+    { page: "00", suffix: "60", group: "Home vs Road", source: null, title: "Home vs. Road - pts/fg%", stats: [] },
+    { page: "00", suffix: "61", group: "Home vs Road", source: null, title: "Home vs. Road - fg%/3pt%", stats: [] },
+    { page: "00", suffix: "62", group: "Home vs Road", source: null, title: "Home vs. Road - pts/ft%", stats: [] },
+    { page: "00", suffix: "63", group: "Home vs Road", source: null, title: "Home vs. Road - fouls/disqualifications", stats: [] },
+
+    // In Wins vs. Losses Comparisons (x00__64-67) — needs win/loss splits
+    { page: "00", suffix: "64", group: "Wins vs Losses", source: null, title: "In Wins vs. Losses - pts/fg%", stats: [] },
+    { page: "00", suffix: "65", group: "Wins vs Losses", source: null, title: "In Wins vs. Losses - fg%/3pt%", stats: [] },
+    { page: "00", suffix: "66", group: "Wins vs Losses", source: null, title: "In Wins vs. Losses - pts/ft%", stats: [] },
+    { page: "00", suffix: "67", group: "Wins vs Losses", source: null, title: "In Wins vs. Losses - pts/reb", stats: [] },
+
+    // Player Last Times (x00__68-76, x01__75-76) — needs multi-season game log search
+    { page: "00", suffix: "68", group: "Last Times", source: null, title: "Last 20-point game", stats: [] },
+    { page: "00", suffix: "69", group: "Last Times", source: null, title: "Last 30-point game", stats: [] },
+    { page: "00", suffix: "70", group: "Last Times", source: null, title: "Last 40-point game", stats: [] },
+    { page: "00", suffix: "71", group: "Last Times", source: null, title: "Last 3-point FG", stats: [] },
+    { page: "00", suffix: "72", group: "Last Times", source: null, title: "Last Disqualification", stats: [] },
+    { page: "00", suffix: "73", group: "Last Times", source: null, title: "Last Double-Double w/ stats", stats: [] },
+    { page: "00", suffix: "74", group: "Last Times", source: null, title: "Last Triple-Double w/ stats", stats: [] },
+    { page: "00", suffix: "75", group: "Last Times", source: null, title: "Career High points", stats: [] },
+    { page: "00", suffix: "76", group: "Last Times", source: null, title: "Last Time Scored Less Than 10 Points", stats: [] },
+    { page: "01", suffix: "75", group: "Last Times", source: null, title: "Career High assists", stats: [] },
+    { page: "01", suffix: "76", group: "Last Times", source: null, title: "Career High rebounds", stats: [] },
+
+    // Season Average vs. Today (x00__90-96, x01__92-94) — in-game shells, filled live
+    { page: "00", suffix: "90", group: "Avg vs Today", source: null, title: "Season Point Average vs. Today", stats: [] },
+    { page: "00", suffix: "91", group: "Avg vs Today", source: null, title: "Season FG Pct vs. Today", stats: [] },
+    { page: "00", suffix: "92", group: "Avg vs Today", source: null, title: "Season FT Pct vs. Today", stats: [] },
+    { page: "00", suffix: "93", group: "Avg vs Today", source: null, title: "Season 3pt Pct vs. Today", stats: [] },
+    { page: "00", suffix: "94", group: "Avg vs Today", source: null, title: "Season Minutes Average vs. Today", stats: [] },
+    // TODO(playbook): x00__95 is listed twice — "Season PPG and FT Pct vs Today" and
+    // "Season Reb/Game vs. Today". First listing kept; needs a ruling.
+    { page: "00", suffix: "95", group: "Avg vs Today", source: null, title: "Season PPG and FT Pct vs. Today", stats: [] },
+    { page: "01", suffix: "92", group: "Avg vs Today", source: null, title: "Career/season FT% vs. Today", stats: [] },
+    { page: "01", suffix: "93", group: "Avg vs Today", source: null, title: "Season PPG, APG, RPG vs. Today", stats: [] },
+    { page: "01", suffix: "94", group: "Avg vs Today", source: null, title: "Postseason PPG, APG, RPG vs. Today", stats: [] },
+
+    // Streaks (x01__72-73) — needs game-log streak scan
+    { page: "01", suffix: "72", group: "Streaks", source: null, title: "Streak - Games with 10+ Points", stats: [] },
+    { page: "01", suffix: "73", group: "Streaks", source: null, title: "Streak - Games with a Double Double", stats: [] },
+
+    // Career Postseason (x02__00-09) / This Postseason (x02__10-19) / Play-In Round (x03__00-08)
+    ...family({ page: "02", base: 0, label: "Career Postseason", group: "Postseason", source: null, patterns: TRIOS_MAIN }),
+    ...family({ page: "02", base: 10, label: "This Postseason", group: "Postseason", source: null, patterns: TRIOS_MAIN }),
+    ...family({ page: "03", base: 0, label: "Play-In Round", group: "Play-In", source: null, patterns: TRIOS_MAIN.slice(0, 9) }),
+
+    // In-Season Tournament / NBA Cup (x03__10-19, x03__20-29, x03__30-39)
+    // NOTE: the playbook lists these as x03__10 then x00__11-19 (and the same for the
+    // 20s/30s). Read as a transcription slip — all of page 03 here.
+    ...family({ page: "03", base: 10, label: "IST Career", group: "IST", source: null, patterns: TRIOS_MAIN }),
+    ...family({ page: "03", base: 20, label: "IST Last Season", group: "IST", source: null, patterns: TRIOS_MAIN }),
+    ...family({ page: "03", base: 30, label: "IST This Season", group: "IST", source: null, patterns: TRIOS_MAIN }),
+
+    // Last Few Seasons (x03__50-57)
+    { page: "03", suffix: "50", group: "Last Few Seasons", source: null, title: "Last Few Seasons - Points Per Game", stats: [] },
+    { page: "03", suffix: "51", group: "Last Few Seasons", source: null, title: "Last Few Seasons - Rebounds Per Game", stats: [] },
+    { page: "03", suffix: "52", group: "Last Few Seasons", source: null, title: "Last Few Seasons - Assists Per Game", stats: [] },
+    { page: "03", suffix: "53", group: "Last Few Seasons", source: null, title: "Last Few Seasons - Field Goal Pct", stats: [] },
+    { page: "03", suffix: "54", group: "Last Few Seasons", source: null, title: "Last Few Seasons - 3-pt Field Goal Pct", stats: [] },
+    { page: "03", suffix: "55", group: "Last Few Seasons", source: null, title: "Last Few Seasons - 2-pt Field Goal Pct", stats: [] },
+    { page: "03", suffix: "56", group: "Last Few Seasons", source: null, title: "Last Few Seasons - Free Throw Pct", stats: [] },
+    { page: "03", suffix: "57", group: "Last Few Seasons", source: null, title: "Last Few Seasons - 3-pt Field Goals Made", stats: [] },
+
+    // Quick-Build Empty Shells (x00__96-98) — manual builds, never auto-picked
+    // TODO(playbook): x00__96 collides with "Season Ast/Game vs. Today"; needs a ruling.
+    { page: "00", suffix: "96", group: "Shell", source: null, title: "2-Line Lower-Third", stats: [] },
+    { page: "00", suffix: "97", group: "Shell", source: null, title: "1-Line Nub", stats: [] },
+    { page: "00", suffix: "98", group: "Shell", source: null, title: "1-Line Lower-Third with Note", stats: [] },
 ];
 
 // --- PREGAME: FETCH REAL PLAYER DATA FROM ESPN ---
@@ -370,7 +502,7 @@ function parseLast5AndLastGame(logData, opponentAbbrev) {
 }
 
 // --- PREGAME: SCORE CATEGORIES FOR A PLAYER ---
-function scoreCategories(season, career, last5, lastGame, lastVsOpp, prefix) {
+function scoreCategories(season, career, last5, lastGame, lastVsOpp, teamPrefix, jersey) {
     if (!season) return [];
 
     // How impressive a stat value is (used for base scoring)
@@ -415,21 +547,29 @@ function scoreCategories(season, career, last5, lastGame, lastVsOpp, prefix) {
 
     const scored = [];
 
+    // Parsed data, keyed by the `source` name on each playbook category
+    const SOURCES = { season, career, last5, lastGame, lastVsOpp };
+
+    // <team><page><jersey><suffix> — see the Take ID shape note on PREGAME_CATEGORIES
+    const codeFor = (cat) => `${teamPrefix}${cat.page}${jersey}${cat.suffix}`;
+
     for (const cat of PREGAME_CATEGORIES) {
-        // Bio categories always available as fallback
-        if (cat.group === "Bio") {
-            scored.push({ ...cat, score: 0.5, code: `${prefix}${cat.suffix}`, desc: cat.title.split(' - ')[1] || cat.title });
+        // Bio categories always available as fallback. x04__04 is the flagged default.
+        if (cat.source === "bio") {
+            scored.push({
+                ...cat,
+                score: cat.fallback ? 0.6 : 0.5,
+                code: codeFor(cat),
+                desc: cat.title.split(' - ')[1] || cat.title
+            });
             continue;
         }
 
-        // Determine data source for this group
-        let source;
-        if (cat.group === "Last 5") source = last5;
-        else if (cat.group === "Last Game") source = lastGame;
-        else if (cat.group === "Last vs Opp") source = lastVsOpp;
-        else if (cat.group === "Career") source = career;
-        else if (cat.group === "Season") source = season;
+        // Playbook reference entries have no data source yet — never score them,
+        // so we can't emit an ID backed by numbers we haven't fetched.
+        if (!cat.source) continue;
 
+        const source = SOURCES[cat.source];
         if (!source) continue;
 
         // --- BASE SCORE: how impressive are the raw stat values ---
@@ -542,14 +682,14 @@ function scoreCategories(season, career, last5, lastGame, lastVsOpp, prefix) {
         // Season categories keep their natural score — no artificial penalty.
         // They'll only appear when higher-priority groups don't meet the quality bar.
         // Boost pts/reb/ast Season category slightly so it's the default fallback
-        if (cat.group === "Season" && cat.suffix === "00") {
+        if (cat.group === "Season" && cat.page === "00" && cat.suffix === "00") {
             score += 0.5;
         }
 
         if (score > 0) {
             scored.push({
                 ...cat, score,
-                code: `${prefix}${cat.suffix}`,
+                code: codeFor(cat),
                 desc: descParts.join(' / ')
             });
         }
@@ -613,9 +753,10 @@ function pickBestCategories(scoredCategories) {
     // Prefer the pts/reb/ast category (suffix "00") as the clean default
     const seasonCats = scoredCategories.filter(c => c.group === "Season" && !picked.includes(c));
     seasonCats.sort((a, b) => {
-        // Prefer pts/reb/ast (suffix "00") as the default Season graphic
-        if (a.suffix === "00") return -1;
-        if (b.suffix === "00") return 1;
+        // Prefer pts/reb/ast (x00__00) as the default Season graphic
+        const aDefault = a.page === "00" && a.suffix === "00";
+        const bDefault = b.page === "00" && b.suffix === "00";
+        if (aDefault !== bDefault) return aDefault ? -1 : 1;
         // Then prefer categories with counting stats over percentage ones
         const aC = hasCounting(a) ? 0 : 1;
         const bC = hasCounting(b) ? 0 : 1;
@@ -692,7 +833,6 @@ app.get('/api/pregame', async (req, res) => {
                     const athleteId = ath.id;
                     let jerseyStr = ath.jersey || "00";
                     if (jerseyStr.length === 1) jerseyStr = "0" + jerseyStr;
-                    const prefix = `${teamPrefix}00${jerseyStr}`;
 
                     const playerData = await fetchPlayerStats(athleteId);
                     if (!playerData) return null;
@@ -702,7 +842,7 @@ app.get('/api/pregame', async (req, res) => {
 
                     if (!season || (season.GP || 0) < 5) return null;
 
-                    const scored = scoreCategories(season, career, last5, lastGame, lastVsOpp, prefix);
+                    const scored = scoreCategories(season, career, last5, lastGame, lastVsOpp, teamPrefix, jerseyStr);
                     const storylines = pickBestCategories(scored);
 
                     if (storylines.length === 0) return null;
