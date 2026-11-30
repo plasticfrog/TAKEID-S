@@ -32,7 +32,8 @@ try {
 const THRESHOLDS = {
     "PTS": 8, "REBS": 5, "ASSTS": 4,
     "BLKS": 2, "STLS": 2, "3-PT FG": 3,
-    "FG": 4, "FT": 4, "TO": 4, "MINS": 20
+    "FG": 4, "FT": 4, "TO": 4, "MINS": 20,
+    "OFF REBS": 4
 };
 
 // --- SEASON AVERAGES CACHE (for SEASON/TONIGHT live tracker categories) ---
@@ -174,7 +175,7 @@ function getDynamicStatString(stats, topMatches) {
     if (stats.PTS > 0) statsToShow.add("PTS");
 
     const sortedKeys = Array.from(statsToShow).sort((a, b) => {
-        const order = ["PTS", "REBS", "ASSTS", "FG", "3-PT FG", "FT", "BLKS", "STLS", "MINS"];
+        const order = ["PTS", "REBS", "ASSTS", "FG", "3-PT FG", "FT", "BLKS", "STLS", "OFF REBS", "MINS"];
         return order.indexOf(a) - order.indexOf(b);
     });
 
@@ -189,6 +190,7 @@ function getDynamicStatString(stats, topMatches) {
         if(key === "ASSTS") label = "ast";
         if(key === "BLKS") label = "blk";
         if(key === "STLS") label = "stl";
+        if(key === "OFF REBS") label = "oreb";
         
         parts.push(`${val} ${label}`);
     });
@@ -1213,7 +1215,8 @@ app.get('/api/game/:id', async (req, res) => {
                     "3-PT FG": findStatIndex(names, "3PT"),
                     FG: findStatIndex(names, "FG"),
                     FT: findStatIndex(names, "FT"),
-                    MINS: findStatIndex(names, "MIN")
+                    MINS: findStatIndex(names, "MIN"),
+                    "OFF REBS": findStatIndex(names, "OREB")
                 };
 
                 for (const ath of athletes) {
@@ -1249,7 +1252,8 @@ app.get('/api/game/:id', async (req, res) => {
                         "3-PT FG": getVal("3-PT FG"),
                         FG: getVal("FG"),
                         FT: getVal("FT"),
-                        MINS: getVal("MINS")
+                        MINS: getVal("MINS"),
+                        "OFF REBS": getVal("OFF REBS")
                     };
                     
                     const displayStats = {
