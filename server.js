@@ -36,49 +36,52 @@ const THRESHOLDS = {
 };
 
 // --- SEASON AVERAGES CACHE (for SEASON/TONIGHT live tracker categories) ---
-// Keyed by gameId, stores { athleteId: { PTS, REBS, ASSTS, ... } }
+// Keyed by athleteId: { avg: { PTS, REBS, ASSTS, ... } | null, fetchedAt }.
+// Per player rather than per game, so anyone who checks in after the first
+// load (or a game first opened before tip, with an empty box score) still gets
+// fetched on the next refresh. Entries expire so averages pick up last night.
 const seasonCache = {};
+const SEASON_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
 
-async function fetchSeasonAverages(gameId, athleteIds) {
-    if (seasonCache[gameId]) return seasonCache[gameId];
-    const cache = {};
+// ESPN averages labels -> live tracker stat keys
+const LIVE_AVG_KEYS = {
+    PTS: "PTS", REB: "REBS", AST: "ASSTS", BLK: "BLKS", STL: "STLS", TO: "TO",
+    FG: "FG", FT: "FT", "3PT": "3-PT FG", OR: "OFF REBS", MIN: "MINS",
+    "FG%": "FG PCT", "3P%": "3-PT FG PCT", "FT%": "FT PCT"
+};
+
+async function fetchSeasonAverages(athleteIds) {
+    const now = Date.now();
+    const stale = athleteIds.filter(id =>
+        !seasonCache[id] || now - seasonCache[id].fetchedAt > SEASON_CACHE_TTL_MS);
+
     // Batch in groups of 5 to avoid hammering ESPN
-    for (let i = 0; i < athleteIds.length; i += 5) {
-        const batch = athleteIds.slice(i, i + 5);
-        const results = await Promise.all(batch.map(async (id) => {
+    for (let i = 0; i < stale.length; i += 5) {
+        const batch = stale.slice(i, i + 5);
+        await Promise.all(batch.map(async (id) => {
             try {
-                const res = await fetch(`https://site.web.api.espn.com/apis/common/v3/sports/basketball/nba/athletes/${id}/stats`);
+                const res = await fetch(`https://site.web.api.espn.com/apis/common/v3/sports/basketball/${LEAGUE}/athletes/${id}/stats`);
                 const data = await res.json();
-                const cats = data?.categories;
-                if (!cats || !cats[0]) return { id, avg: null };
-                const labels = cats[0].labels || [];
-                const seasonRow = cats[0].statistics?.[0]?.stats || [];
-                const avg = {};
-                labels.forEach((lbl, idx) => {
-                    const val = parseFloat(seasonRow[idx]) || 0;
-                    // Map ESPN labels to our stat keys
-                    if (lbl === "PTS") avg.PTS = val;
-                    else if (lbl === "REB") avg.REBS = val;
-                    else if (lbl === "AST") avg.ASSTS = val;
-                    else if (lbl === "BLK") avg.BLKS = val;
-                    else if (lbl === "STL") avg.STLS = val;
-                    else if (lbl === "TO") avg.TO = val;
-                    else if (lbl === "FGM") avg.FG = val;
-                    else if (lbl === "FTM") avg.FT = val;
-                    else if (lbl === "3PM") avg["3-PT FG"] = val;
-                    else if (lbl === "FG%") avg["FG PCT"] = val;
-                    else if (lbl === "3P%") avg["3-PT FG PCT"] = val;
-                    else if (lbl === "FT%") avg["FT PCT"] = val;
-                    else if (lbl === "OREB") avg["OFF REBS"] = val;
-                    else if (lbl === "MIN") avg.MINS = val;
-                });
-                return { id, avg };
-            } catch { return { id, avg: null }; }
+                // Same season pick as pregame: this season's row once it has a
+                // real sample, null before that ("SEASON" shouldn't mean last year)
+                const { season } = parseSeasonAndCareer(data);
+                let avg = null;
+                if (season) {
+                    avg = {};
+                    for (const [espn, key] of Object.entries(LIVE_AVG_KEYS)) {
+                        if (season[espn] != null) avg[key] = season[espn];
+                    }
+                }
+                seasonCache[id] = { avg, fetchedAt: now };
+            } catch {
+                // Not cached — a failed fetch is retried on the next refresh
+            }
         }));
-        results.forEach(r => { if (r.avg) cache[r.id] = r.avg; });
     }
-    seasonCache[gameId] = cache;
-    return cache;
+
+    const out = {};
+    athleteIds.forEach(id => { if (seasonCache[id]?.avg) out[id] = seasonCache[id].avg; });
+    return out;
 }
 
 // Map SEASON/TONIGHT database categories (5176-5187) to stat keys
@@ -86,7 +89,9 @@ const SEASON_TONIGHT_MAP = {
     "5176": "PTS", "5177": "REBS", "5178": "ASSTS", "5179": "BLKS",
     "5180": "FG", "5181": "3-PT FG", "5182": "FT",
     "5183": "FG PCT", "5184": "3-PT FG PCT", "5185": "FT PCT",
-    "5186": "OFF REBS", "5187": "TO"
+    "5186": "OFF REBS"
+    // 5187 (TO - SEASON / TONIGHT) is left out on purpose: the scan below flags
+    // nights well ABOVE average, and a pile of turnovers isn't a highlight.
 };
 
 function getSeasonTonightMatches(playerStats, seasonAvg) {
@@ -169,7 +174,7 @@ function getDynamicStatString(stats, topMatches) {
     if (stats.PTS > 0) statsToShow.add("PTS");
 
     const sortedKeys = Array.from(statsToShow).sort((a, b) => {
-        const order = ["PTS", "REBS", "ASSTS", "FG", "3-PT FG", "FT", "BLKS", "STLS"];
+        const order = ["PTS", "REBS", "ASSTS", "FG", "3-PT FG", "FT", "BLKS", "STLS", "MINS"];
         return order.indexOf(a) - order.indexOf(b);
     });
 
@@ -1182,7 +1187,7 @@ app.get('/api/game/:id', async (req, res) => {
                 }
             }
         }
-        const seasonAvgs = await fetchSeasonAverages(gameId, allAthleteIds);
+        const seasonAvgs = await fetchSeasonAverages(allAthleteIds);
 
         for (const teamGroup of playerGroups) {
             const teamId = teamGroup.team.id;
@@ -1244,7 +1249,7 @@ app.get('/api/game/:id', async (req, res) => {
                         "3-PT FG": getVal("3-PT FG"),
                         FG: getVal("FG"),
                         FT: getVal("FT"),
-                        MINS: getVal("MIN")
+                        MINS: getVal("MINS")
                     };
                     
                     const displayStats = {
