@@ -122,12 +122,12 @@ async function loadGame(gameId) {
                     <div class="match-badge" onclick="cycleBadge(this)">
                         <div class="badge-row">
                             <span class="match-cat">${label}</span>
-                            <span class="match-id">${m.id}</span>
+                            <span class="match-id">${p.playerCode}${m.id}</span>
                         </div>
                     </div>`;
                 }).join('');
 
-                table.insertAdjacentHTML('beforeend', `<tr><td class="player-name"><div><span class="jersey">#${p.jersey}</span> ${p.name}</div><div class="player-code">${p.playerCode}</div></td><td class="stats-cell">${p.statsSummary}</td><td class="match-cell">${matchHtml}</td></tr>`);
+                table.insertAdjacentHTML('beforeend', `<tr><td class="player-name"><div><span class="jersey">#${p.jersey}</span> ${p.name}</div></td><td class="stats-cell">${p.statsSummary}</td><td class="match-cell">${matchHtml}</td></tr>`);
             });
 
             teamDiv.appendChild(table);

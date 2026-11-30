@@ -36,6 +36,9 @@ const THRESHOLDS = {
     "OFF REBS": 4
 };
 
+// Stats that can ride along in a live ID below their threshold
+const LIVE_FILLERS = new Set(["REBS", "ASSTS", "STLS", "BLKS", "FT", "3-PT FG", "FG", "OFF REBS"]);
+
 // --- SEASON AVERAGES CACHE (for SEASON/TONIGHT live tracker categories) ---
 // Keyed by athleteId: { avg: { PTS, REBS, ASSTS, ... } | null, fetchedAt }.
 // Per player rather than per game, so anyone who checks in after the first
@@ -146,19 +149,40 @@ function getTopMatches(playerStats) {
             return;
         }
 
-        const hasAll = item.required.every(req => notable.has(req));
-        if (hasAll) {
-            matches.push({
-                id: item.id,
-                category: item.category,
-                score: item.required.length, 
-                required: item.required
-            });
-        }
+        // One stat may be a filler — a modest but real number (2 reb, 1 ast) — so a
+        // 10-pt, 4-6 night reads "pts / reb / fg" instead of a bare two-stat line.
+        // Fillers that only look bad when small (TO, fouls, minutes) still have
+        // to clear their threshold.
+        const fillers = item.required.filter(req => !notable.has(req));
+        if (fillers.length > 1) return;
+        if (fillers.length === 1 && !(LIVE_FILLERS.has(fillers[0]) && (playerStats[fillers[0]] || 0) > 0)) return;
+        if (fillers.length === item.required.length) return;
+
+        const notableCount = item.required.length - fillers.length;
+        const fillerVal = fillers.length ? Math.min(playerStats[fillers[0]], 9) : 0;
+        matches.push({
+            id: item.id,
+            category: item.category,
+            // Notable stats carry the line; a filler adds a third stat, and a
+            // bigger filler (3 reb over 1 ast) breaks ties
+            score: notableCount * 3 + fillers.length + fillerVal / 10,
+            required: item.required
+        });
     });
 
     matches.sort((a, b) => b.score - a.score);
-    return matches.slice(0, 3);
+
+    // The playbook repeats stat sets in different orders (5114 PTS / REBS / FG,
+    // 5128 PTS / FG / REBS) — offer each set once, so three suggestions are
+    // three different graphics. Sort is stable, so the lower ID is kept.
+    const seen = new Set();
+    const distinct = matches.filter(m => {
+        const key = [...m.required].sort().join('|');
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+    });
+    return distinct.slice(0, 3);
 }
 
 function getDynamicStatString(stats, topMatches) {
@@ -318,7 +342,7 @@ const PREGAME_CATEGORIES = [
 
     // =========================================================================
     // REFERENCE ONLY — transcribed from the playbook, no data source yet.
-    // These are skipped by scoreCategories (source: null) so they can never emit
+    // buildStorylines never picks these (source: null), so they can never emit
     // an ID backed by numbers we have not actually fetched.
     // =========================================================================
 
@@ -674,361 +698,264 @@ function californiaTie(bio) {
     };
 }
 
-// --- PREGAME: SCORE CATEGORIES FOR A PLAYER ---
-function scoreCategories(season, lastSeason, career, last5, lastGame, lastVsOpp, teamPrefix, jersey, bio) {
-    // `ref` is the player's own baseline — this season once there's a sample,
-    // otherwise last season. Everything that asks "is this better than usual?"
-    // compares against it.
-    const ref = season || lastSeason;
-    const refLabel = season ? "Season" : "Last Season";
-    // No early return on a missing `ref`: a rookie has no averages anywhere, and
-    // the bio line below is the only thing there is to say about them. Every stat
-    // category skips on its own because its source is null.
+// --- PREGAME: BUILD STORYLINES FOR A PLAYER ---
+//
+// Every storyline makes one claim that has to be true for this player, judged
+// against his own baseline (`ref`): this season once there's a sample, last
+// season before that.
+//
+//   Hot stretch    Last 5 clearly above his average in pts, reb or ast (or from three)
+//   Big last game  25+ pts, a double-double, or well above his own scoring level
+//   Vs. opponent   a strong night the last time he saw tonight's opponent
+//   Career year    this season clearly ABOVE his career — never a decline story
+//
+// What a player gets depends on his role:
+//
+//   rotation (15+ min)     his best season-averages line, plus up to 2 storylines
+//   bench                  his best season-averages line, plus 1 storyline if earned
+//   no games this season   his best Last Season line, labeled with the year (likely out)
+//   rookie, no averages    a bio lower-third, plus a storyline if he's earned one
+//
+// A California tie adds its extra bio item on top of any of these.
 
-    // How impressive a stat value is (used for base scoring)
-    // Percentage stats score LOWER — they're easy for everyone to hit and
-    // shouldn't dominate category selection. Counting stats (pts/reb/ast) are
-    // what make a graphic interesting.
-    const impressive = {
-        PTS: [{ min: 25, s: 3 }, { min: 18, s: 2 }, { min: 12, s: 1 }],
-        REB: [{ min: 10, s: 3 }, { min: 7, s: 2 }, { min: 5, s: 1 }],
-        AST: [{ min: 8, s: 3 }, { min: 5, s: 2 }, { min: 3, s: 1 }],
-        STL: [{ min: 2, s: 3 }, { min: 1.3, s: 2 }, { min: 0.8, s: 1 }],
-        BLK: [{ min: 2, s: 3 }, { min: 1.2, s: 2 }, { min: 0.7, s: 1 }],
-        "FG%": [{ min: 55, s: 2 }, { min: 50, s: 1 }],
-        "3P%": [{ min: 42, s: 2 }, { min: 38, s: 1 }],
-        "FT%": [{ min: 90, s: 2 }, { min: 85, s: 1 }],
-        MIN: [{ min: 34, s: 2 }, { min: 28, s: 1 }],
-        TO: [{ min: 0, s: 0 }],
-        FG: [{ min: 10, s: 3 }, { min: 7, s: 2 }, { min: 4, s: 1 }],
-        "3PT": [{ min: 4, s: 3 }, { min: 3, s: 2 }, { min: 2, s: 1 }],
-        FT: [{ min: 8, s: 3 }, { min: 5, s: 2 }, { min: 3, s: 1 }],
+// Minutes per game that make a player part of the rotation
+const ROTATION_MIN = 15;
+
+// "Clearly above" needs a relative jump AND a raw gap, plus a floor so a
+// 3-to-4 ppg bump off the bench doesn't read as a hot streak.
+const HOT_RULES = {
+    PTS: { pct: 0.20, gap: 3,   floor: 12 },
+    REB: { pct: 0.25, gap: 2,   floor: 6 },
+    AST: { pct: 0.25, gap: 1.5, floor: 4 },
+};
+
+// Career averages only say something once there's real history behind them,
+// not a second-year player whose career is mostly this season.
+const CAREER_MIN_EXTRA_GP = 40;
+
+function findCat(group, page, suffix) {
+    return PREGAME_CATEGORIES.find(c => c.group === group && c.page === page && c.suffix === suffix);
+}
+
+// "26.8 pts", "10-19 fg", "42.9% 3pt". Game logs keep made-attempted strings.
+function fmtStat(source, st) {
+    const label = { "FG%": "fg", "3P%": "3pt", "FT%": "ft", "3PT": "3pt" }[st] || st.toLowerCase();
+    if (st.includes('%')) return `${(source && source[st]) || 0}% ${label}`;
+    const val = (source && (source[st + '_STR'] || source[st])) || 0;
+    return `${val} ${label}`;
+}
+
+function statLine(cat, source) {
+    return cat.stats.map(st => fmtStat(source, st)).join(' / ');
+}
+
+// "Nov 12" from an ESPN game date
+function shortDate(iso) {
+    const d = new Date(iso);
+    if (isNaN(d)) return '';
+    return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'America/New_York' });
+}
+
+// Last 5 clearly above his own average
+function hotStretch(last5, last5Games, ref, refLabel) {
+    if (!last5 || !ref || last5Games < 5) return null;
+
+    let strength = 0;
+    for (const [st, r] of Object.entries(HOT_RULES)) {
+        const now = last5[st] || 0;
+        const base = ref[st] || 0;
+        if (base <= 0) continue;
+        if (now >= r.floor && now - base >= r.gap && (now - base) / base >= r.pct) {
+            strength += (now - base) / base;
+        }
+    }
+    if (strength > 0) {
+        const cat = findCat("Last 5", "00", "20"); // pts/rbs/ast
+        return { cat, strength, desc: `${statLine(cat, last5)} (${refLabel}: ${statLine(cat, ref)})` };
+    }
+
+    // Hot from three: real volume, a good number, and well above his own mark
+    const made = last5['3PT'] || 0;
+    const pct = last5['3P%'] || 0;
+    const refPct = ref['3P%'] || 0;
+    if (made >= 2.5 && pct >= 40 && refPct > 0 && pct - refPct >= 6) {
+        const cat = findCat("Last 5", "00", "29"); // pts/fg%/3pt%
+        return { cat, strength: (pct - refPct) / refPct, desc: `${statLine(cat, last5)} (${refLabel}: ${statLine(cat, ref)})` };
+    }
+    return null;
+}
+
+// A single game worth a graphic. `bar` is how many points clear it outright.
+function standoutGame(game, ref, bar) {
+    if (!game) return null;
+    const pts = game.PTS || 0;
+    const refPts = (ref && ref.PTS) || 0;
+    const doubleDouble = [pts, game.REB || 0, game.AST || 0].filter(x => x >= 10).length >= 2;
+    const wellAbove = pts >= 15 && refPts > 0 && pts >= refPts * 1.3;
+    if (pts < bar && !doubleDouble && !wellAbove) return null;
+
+    let strength = refPts > 0 ? pts / refPts - 1 : 0.3;
+    if (doubleDouble) strength += 0.3;
+    if (pts >= 30) strength += 0.3;
+    return { strength, threes: (game['3PT'] || 0) >= 5 };
+}
+
+function bigLastGame(lastGame, ref) {
+    const hit = standoutGame(lastGame, ref, 25);
+    if (!hit) return null;
+    // A night built on threes gets the shooting line, everything else the full line
+    const cat = findCat("Last Game", "00", hit.threes ? "54" : "50");
+    return { cat, strength: hit.strength, desc: `${statLine(cat, lastGame)} (vs ${lastGame._opponent}, ${shortDate(lastGame._date)})` };
+}
+
+function vsOpponent(lastVsOpp, ref) {
+    const hit = standoutGame(lastVsOpp, ref, 20);
+    if (!hit) return null;
+    const cat = findCat("Last vs Opp", "00", hit.threes ? "59" : "55");
+    // A small edge over "Last Game" — it's specific to tonight
+    return { cat, strength: hit.strength + 0.1, desc: `${statLine(cat, lastVsOpp)} (vs ${lastVsOpp._opponent}, ${shortDate(lastVsOpp._date)})` };
+}
+
+// This season clearly above his career numbers
+function careerYear(season, career) {
+    if (!season || !career) return null;
+    if ((career.GP || 0) - (season.GP || 0) < CAREER_MIN_EXTRA_GP) return null;
+
+    let strength = 0;
+    for (const [st, r] of Object.entries(HOT_RULES)) {
+        const now = season[st] || 0;
+        const base = career[st] || 0;
+        if (base <= 0) continue;
+        if (now >= r.floor && now - base >= r.gap && (now - base) / base >= r.pct) {
+            strength += (now - base) / base;
+        }
+    }
+    if (strength === 0) return null;
+    const cat = findCat("Career", "00", "80"); // pts/rbs/ast
+    return { cat, strength, desc: `${statLine(cat, career)} (This Season: ${statLine(cat, season)})` };
+}
+
+// How much each average stands out league-wide, 0-3. Percentages only count
+// with real volume behind them — 2-of-3 from deep isn't a shooting story.
+// Minutes and turnovers never help a line.
+const AVG_TIERS = {
+    PTS:   [25, 18, 12],
+    REB:   [10, 7, 5],
+    AST:   [8, 5, 3],
+    STL:   [2, 1.5, 1.2],
+    BLK:   [2.2, 1.6, 1.2],
+    "FG%": [60, 55, 50],
+    "3P%": [42, 40, 38],
+    "FT%": [92, 88, 85],
+};
+const PCT_VOLUME = { "FG%": ["FG", 3], "3P%": ["3PT", 1.5], "FT%": ["FT", 2] };
+
+function avgStandout(st, avgs) {
+    const tiers = AVG_TIERS[st];
+    if (!tiers) return 0;
+    const vol = PCT_VOLUME[st];
+    if (vol && (avgs[vol[0]] || 0) < vol[1]) return 0;
+    const val = avgs[st] || 0;
+    if (val >= tiers[0]) return 3;
+    if (val >= tiers[1]) return 2;
+    if (val >= tiers[2]) return 1;
+    return 0;
+}
+
+// The averages trio that shows this player best: a rim protector gets
+// pts/reb/blk, a shooter pts/fg%/3pt%. A stat that doesn't stand out costs a
+// point, so weak numbers aren't put on screen just to fill a slot, and another
+// combo has to clearly beat pts/reb/ast to replace it.
+const AVG_SWAP_MARGIN = 1.5;
+function bestAveragesLine(group, avgs, item, label) {
+    const candidates = PREGAME_CATEGORIES.filter(c => c.group === group && c.source);
+    const isDefault = (c) => c.stats.join() === "PTS,REB,AST" && c.page === (group === "Season" ? "00" : "01");
+    const PCT = new Set(["FG%", "3P%", "FT%"]);
+
+    const scoreOf = (cat) => {
+        const parts = cat.stats.map(st => avgStandout(st, avgs));
+        return parts.reduce((a, b) => a + b, 0) - parts.filter(p => p === 0).length;
     };
 
-    // Stats that are percentages — categories with ONLY these are less useful
-    const PCT_STATS = new Set(["FG%", "3P%", "FT%"]);
-
-    // Turnovers are the one stat where a smaller number is the better game
-    const LOWER_IS_BETTER = new Set(["TO"]);
-
-    // Did `val` beat the player's own baseline for this stat?
-    function beatsRef(statName, val, refVal) {
-        return LOWER_IS_BETTER.has(statName) ? val < refVal : val > refVal;
+    const fallback = candidates.find(isDefault);
+    let best = fallback, bestScore = scoreOf(fallback) + AVG_SWAP_MARGIN;
+    for (const cat of candidates) {
+        if (cat.stats.every(st => PCT.has(st))) continue; // never a percentages-only line
+        // Swapping off pts/reb/ast needs a real standout (not just "decent"), and
+        // any shooting percentage on screen has to be a good one
+        if (!cat.stats.some(st => st !== "PTS" && avgStandout(st, avgs) >= 2)) continue;
+        if (cat.stats.some(st => PCT.has(st) && avgStandout(st, avgs) === 0)) continue;
+        const score = scoreOf(cat);
+        if (score > bestScore) { best = cat; bestScore = score; }
     }
+    return item(best, statLine(best, avgs) + label);
+}
 
-    function statScore(statName, value, sourcePts) {
-        // Percentage stats are ONLY impressive if the player has real volume.
-        // A bench guy going 2/2 (100% FG) isn't interesting — need at least 10 pts to care about shooting %
-        if (PCT_STATS.has(statName) && sourcePts < 10) return 0;
-        const tiers = impressive[statName];
-        if (!tiers) return 0;
-        for (const t of tiers) { if (value >= t.min) return t.s; }
-        return 0;
-    }
-
-    function v(source, statName) { return (source && source[statName]) || 0; }
-
-    function fmt(statName, value) {
-        if (statName.includes('%')) return `${value}%`;
-        return `${value}`;
-    }
-
-    const scored = [];
-
-    // Parsed data, keyed by the `source` name on each playbook category
-    const SOURCES = { season, lastSeason, career, last5, lastGame, lastVsOpp };
-
+function buildStorylines({ season, lastSeason, lastSeasonLabel, career, last5, last5Games, lastGame, lastVsOpp, teamPrefix, jersey, bio }) {
     // <team><page><jersey><suffix> — see the Take ID shape note on PREGAME_CATEGORIES
     const codeFor = (cat) => `${teamPrefix}${cat.page}${jersey}${cat.suffix}`;
+    const item = (cat, desc) => ({ code: codeFor(cat), title: cat.title, desc });
 
-    for (const cat of PREGAME_CATEGORIES) {
-        // Bio categories always available as fallback. x04__04 is the flagged default.
-        if (cat.source === "bio") {
-            scored.push({
-                ...cat,
-                score: cat.suffix === preferredBioSuffix(bio) ? 0.6 : 0.5,
-                code: codeFor(cat),
-                desc: bioDesc(cat.title, bio)
-            });
-            continue;
-        }
+    const ref = season || lastSeason;
+    const refLabel = season ? "Season" : "Last Season";
 
-        // Playbook reference entries have no data source yet — never score them,
-        // so we can't emit an ID backed by numbers we haven't fetched.
-        if (!cat.source) continue;
+    const bioItem = () => {
+        const cat = findCat("Bio", "04", preferredBioSuffix(bio));
+        return item(cat, bioDesc(cat.title, bio));
+    };
 
-        const source = SOURCES[cat.source];
-        if (!source) continue;
+    // The same game can be both his last game and his last game vs. tonight's
+    // opponent — only tell it once, as the opponent story.
+    const sameGame = lastGame && lastVsOpp && lastGame._date === lastVsOpp._date;
 
-        // --- BASE SCORE: how impressive are the raw stat values ---
-        let score = 0;
-        const descParts = [];
-        const sourcePts = v(source, 'PTS'); // Volume check — % stats only matter if real scoring
+    const stories = [
+        hotStretch(last5, last5Games, ref, refLabel),
+        sameGame ? null : bigLastGame(lastGame, ref),
+        vsOpponent(lastVsOpp, ref),
+        careerYear(season, career),
+    ]
+        .filter(Boolean)
+        .sort((a, b) => b.strength - a.strength)
+        .map(s => item(s.cat, s.desc));
 
-        for (const st of cat.stats) {
-            const val = v(source, st);
-            score += statScore(st, val, sourcePts);
-            descParts.push(`${fmt(st, val)} ${st.toLowerCase()}`);
-        }
+    // Every player with averages gets an averages line — this season once
+    // there's a sample, last season (labeled with the year) before that.
+    const averages = () => season
+        ? bestAveragesLine("Season", season, item, "")
+        : bestAveragesLine("Last Season", lastSeason, item, ` (${lastSeasonLabel})`);
 
-        // Penalize categories where ALL stats are percentages (e.g. fg%/ft%/3-pt%)
-        // These are boring — most players hit decent percentages. Prefer pts/reb/ast.
-        const countingStats = cat.stats.filter(s => !PCT_STATS.has(s));
-        if (countingStats.length === 0 && cat.stats.length > 0) {
-            score = Math.floor(score * 0.3); // Heavy penalty — percentage-only categories rarely interesting
-        }
-
-        // Save the raw base score BEFORE any bonuses — this is the "are these stats actually good?" check
-        const baseScore = score;
-
-        // --- DEVIATION BONUS for L5/Last Game/Career (compared to season) ---
-        // Season categories get NO comparison bonus — they're just fallback numbers
-        // Only apply deviation bonus if the base stats are already at least somewhat notable
-        if (cat.group !== "Season" && cat.group !== "Last Season" && cat.group !== "Bio" && cat.group !== "Last vs Opp" && baseScore >= 2) {
-            let devBonus = 0;
-            for (const st of cat.stats) {
-                const srcVal = v(source, st);
-                const refVal = v(ref, st);
-                if (refVal === 0) continue;
-
-                // Only reward beating the baseline. A line well BELOW a player's
-                // own average deviates just as far, but it isn't a pregame
-                // highlight — it used to score like a career night.
-                if (!beatsRef(st, srcVal, refVal)) continue;
-
-                if (st.includes('%')) {
-                    const diff = Math.abs(srcVal - refVal);
-                    if (diff >= 5) devBonus += 2;
-                    else if (diff >= 3) devBonus += 1;
-                } else {
-                    const pctChange = Math.abs((srcVal - refVal) / refVal);
-                    if (pctChange >= 0.25) devBonus += 2;
-                    else if (pctChange >= 0.15) devBonus += 1;
-                }
-            }
-            score += devBonus;
-
-            // Add the baseline comparison in desc ONLY if there's a notable gap
-            if (devBonus > 0) {
-                const compParts = cat.stats.map(st => `${fmt(st, v(ref, st))} ${st.toLowerCase()}`);
-                descParts.push(`(${refLabel}: ${compParts.join(', ')})`);
-            }
-        }
-
-        // --- SPECIAL: Last vs Opp — only show if the stat line is actually impressive ---
-        if (cat.group === "Last vs Opp" && lastVsOpp) {
-            if (baseScore >= 3) { // Need genuinely good stats (e.g. 15+ pts, or 10+ reb with other stats)
-                score += 3;
-            } else {
-                score = 0; // Kill weak lines — "6 pts 0 ast" vs opponent isn't worth a graphic
-            }
-            if (score > 0 && lastVsOpp._opponent) {
-                descParts.push(`(vs ${lastVsOpp._opponent})`);
-            }
-        }
-
-        // --- SPECIAL: Last Game — only show if it was a standout performance ---
-        if (cat.group === "Last Game") {
-            const pts = v(lastGame, 'PTS');
-            const reb = v(lastGame, 'REB');
-            const ast = v(lastGame, 'AST');
-            const refPts = v(ref, 'PTS');
-
-            // A game well below the player's own scoring level isn't a pregame
-            // highlight however far it deviates. Judged against the player, so a
-            // 31-pt night from a 33-ppg scorer still clears it on the tiers below
-            // — being near a high average is itself the story.
-            const BELOW_OWN_LEVEL = 0.8;
-            const offNight = refPts > 0 && pts < refPts * BELOW_OWN_LEVEL;
-
-            if (offNight && pts < 25) {
-                score = 0; // ...unless it was 25+ anyway, which always plays
-            } else {
-                if (pts >= 25) score += 3;
-                else if (pts >= 20) score += 2;
-                else if (pts >= 15 && (reb >= 7 || ast >= 7)) score += 2;
-                else if (baseScore < 3) score = 0; // Kill weak lines — need real stats to show
-                if (reb >= 10 || ast >= 10) score += 1;
-            }
-
-            if (score > 0 && lastGame._opponent) {
-                descParts.push(`(vs ${lastGame._opponent})`);
-            }
-        }
-
-        // --- SPECIAL: Career — boost if season significantly differs from career ---
-        // Only meaningful for players with real career numbers (10+ pts career avg)
-        if (cat.group === "Career") {
-            let careerBonus = 0;
-            const careerPts = v(career, 'PTS');
-            if (careerPts >= 10) { // Only worth highlighting career stats for real contributors
-                for (const st of cat.stats) {
-                    if (PCT_STATS.has(st)) continue; // Don't bonus for percentage deviations
-                    const careerVal = v(career, st);
-                    const seasonVal = v(ref, st);
-                    if (careerVal === 0) continue;
-                    const diff = Math.abs((seasonVal - careerVal) / careerVal);
-                    if (diff >= 0.30) careerBonus += 2; // Need BIG difference to justify career graphic
-                    else if (diff >= 0.20) careerBonus += 1;
-                }
-            }
-            score += careerBonus;
-            if (careerBonus > 0) {
-                const seasonParts = cat.stats.map(st => `${fmt(st, v(ref, st))} ${st.toLowerCase()}`);
-                descParts.push(`(${season ? "This Season" : "Last Season"}: ${seasonParts.join(', ')})`);
-            }
-        }
-
-        // --- SPECIAL: AST/TO ratio boost ---
-        if (cat.stats.includes('AST') && cat.stats.includes('TO')) {
-            const ast = v(source, 'AST');
-            const to = v(source, 'TO');
-            if (to > 0 && ast / to >= 2.5) score += 2;
-        }
-
-        // Season categories keep their natural score — no artificial penalty.
-        // They'll only appear when higher-priority groups don't meet the quality bar.
-        // Boost pts/reb/ast Season category slightly so it's the default fallback
-        if ((cat.group === "Season" && cat.page === "00" && cat.suffix === "00") ||
-            (cat.group === "Last Season" && cat.page === "01" && cat.suffix === "10")) {
-            score += 0.5;
-        }
-
-        if (score > 0) {
-            scored.push({
-                ...cat, score,
-                code: codeFor(cat),
-                desc: descParts.join(' / ')
-            });
-        }
+    let out;
+    if (!ref) {
+        // Rookie with no averages yet
+        out = [bioItem(), ...stories.slice(0, 1)];
+    } else if (!season && !lastGame) {
+        // Hasn't played this season — just the last-season line
+        out = [averages()];
+    } else if ((ref.MIN || 0) >= ROTATION_MIN) {
+        out = [averages(), ...stories.slice(0, 2)];
+    } else {
+        // Bench: averages, plus his best storyline if he's earned one
+        out = [averages(), ...stories.slice(0, 1)];
     }
 
-    return scored;
+    return withCalifornia(out, bio, codeFor);
 }
 
-// --- PREGAME: PICK BEST 2-3 CATEGORIES ---
-// Priority: Last vs Opp > Last Game > Last 5 > Career > Season > Bio
-function pickBestCategories(scoredCategories, bio) {
-    if (scoredCategories.length === 0) return [];
-
-    const groupPriority = { "Last vs Opp": 0, "Last Game": 1, "Last 5": 2, "Career": 3, "Season": 4, "Last Season": 4, "Bio": 5 };
-
-    // Sort by score descending — the quality threshold in the pick logic
-    // handles filtering out weak lines, so best stats float to the top
-    scoredCategories.sort((a, b) => {
-        if (b.score !== a.score) return b.score - a.score;
-        // Tiebreak: prefer higher-priority groups
-        const pa = groupPriority[a.group] ?? 99;
-        const pb = groupPriority[b.group] ?? 99;
-        return pa - pb;
-    });
-
-    const picked = [];
-    const usedGroups = new Set();
-
-    // Groups that only fill leftover slots, never win one outright
-    const FALLBACK_GROUPS = new Set(["Bio", "Season", "Last Season"]);
-
-    // Only pick non-Season/non-Bio categories if the stats are genuinely impressive.
-    // Bench players with weak numbers should just show Season averages + Bio.
-    const MIN_QUALITY = 5; // Must have genuinely strong stats to justify L5/LastGame/Career/vsOpp
-
-    // Prefer categories with counting stats (pts/reb/ast) over percentage-heavy ones
-    function hasCounting(cat) {
-        return cat.stats.some(s => !["FG%","3P%","FT%","MIN","TO"].includes(s));
-    }
-
-    // First pass: pick impressive non-Season categories (one per group, highest score first)
-    // Prefer counting-stat categories over percentage-heavy ones
-    for (const cat of scoredCategories) {
-        if (picked.length >= 3) break;
-        if (FALLBACK_GROUPS.has(cat.group)) continue;
-        if (cat.score < MIN_QUALITY) continue;
-        if (!hasCounting(cat)) continue; // Skip percentage-only categories in first pass
-        if (!usedGroups.has(cat.group)) {
-            picked.push(cat);
-            usedGroups.add(cat.group);
-        }
-    }
-
-    // Second pass: fill with more impressive categories (allow same group, allow % cats now).
-    // Capped at 2 per group — three lines off one timeframe read as the same graphic
-    // three times, and it crowds out the averages tier below.
-    const MAX_PER_GROUP = 2;
-    const groupCounts = {};
-    picked.forEach(c => { groupCounts[c.group] = (groupCounts[c.group] || 0) + 1; });
-    for (const cat of scoredCategories) {
-        if (picked.length >= 3) break;
-        if (picked.includes(cat)) continue;
-        if (FALLBACK_GROUPS.has(cat.group)) continue;
-        if (cat.score < MIN_QUALITY) continue;
-        if ((groupCounts[cat.group] || 0) >= MAX_PER_GROUP) continue;
-        picked.push(cat);
-        groupCounts[cat.group] = (groupCounts[cat.group] || 0) + 1;
-    }
-
-    // Third pass: fill remaining with the averages tier — Season during the
-    // season, Last Season before it. Only one of the two is ever scored.
-    const seasonCats = scoredCategories.filter(c =>
-        (c.group === "Season" || c.group === "Last Season") && !picked.includes(c));
-    seasonCats.sort((a, b) => {
-        // Prefer pts/reb/ast as the clean default: x00__00 for Season,
-        // x01__10 for Last Season
-        const isDefault = (c) => c.group === "Last Season"
-            ? (c.page === "01" && c.suffix === "10")
-            : (c.page === "00" && c.suffix === "00");
-        const aDefault = isDefault(a);
-        const bDefault = isDefault(b);
-        if (aDefault !== bDefault) return aDefault ? -1 : 1;
-        // Then prefer categories with counting stats over percentage ones
-        const aC = hasCounting(a) ? 0 : 1;
-        const bC = hasCounting(b) ? 0 : 1;
-        if (aC !== bC) return aC - bC;
-        return b.score - a.score;
-    });
-    for (const cat of seasonCats) {
-        if (picked.length >= 3) break;
-        picked.push(cat);
-    }
-
-    // Bio-only (a rookie before their first game): one line, not a pair of
-    // near-identical bio variants.
-    if (picked.length === 0) {
-        const only = scoredCategories
-            .filter(c => c.group === "Bio")
-            .sort((a, b) => b.score - a.score)[0];
-        return withCalifornia(only ? [only] : [], scoredCategories, bio);
-    }
-
-    // Fallback: if still under 2, add Bio
-    while (picked.length < 2) {
-        const fallbackBio = scoredCategories.find(c => c.group === "Bio" && !picked.includes(c));
-        if (fallbackBio) picked.push(fallbackBio);
-        else break;
-    }
-
-    return withCalifornia(picked.slice(0, 3), scoredCategories, bio);
-}
-
-// Append the California item as an extra slot beyond the usual three. Skipped
+// Append the California item as an extra slot beyond the usual lines. Skipped
 // when the picks already include that exact bio line, so it never doubles up.
-function withCalifornia(chosen, scoredCategories, bio) {
-    const out = chosen.map(c => ({ code: c.code, title: c.title, desc: c.desc }));
-
+function withCalifornia(out, bio, codeFor) {
     const tie = californiaTie(bio);
     if (!tie) return out;
 
-    const cat = scoredCategories.find(c =>
-        c.group === "Bio" && c.page === "04" && c.suffix === tie.suffix);
-    if (!cat || out.some(o => o.code === cat.code)) return out;
+    const cat = findCat("Bio", "04", tie.suffix);
+    if (!cat || out.some(o => o.code === codeFor(cat))) return out;
 
-    out.push({
-        code: cat.code,
+    return [...out, {
+        code: codeFor(cat),
         title: cat.title,
-        desc: cat.desc,
+        desc: bioDesc(cat.title, bio),
         tag: tie.kind === "hometown" ? `From ${tie.detail}` : `Played at ${tie.detail}`
-    });
-    return out;
+    }];
 }
 
 // --- API ENDPOINTS ---
@@ -1086,8 +1013,8 @@ app.get('/api/pregame', async (req, res) => {
                     const playerData = await fetchPlayerStats(athleteId);
                     if (!playerData) return null;
 
-                    const { season, lastSeason, career } = parseSeasonAndCareer(playerData.statsData);
-                    const { last5, lastGame, lastVsOpp } = parseLast5AndLastGame(playerData.logData, opponentAbbrev);
+                    const { season, lastSeason, lastSeasonLabel, career } = parseSeasonAndCareer(playerData.statsData);
+                    const { last5, lastGame, lastVsOpp, last5Raw } = parseLast5AndLastGame(playerData.logData, opponentAbbrev);
 
                     const bio = parseBio(playerData.bioData, ath);
 
@@ -1104,8 +1031,11 @@ app.get('/api/pregame', async (req, res) => {
                     // Anyone else without numbers is noise.
                     if (!hasAverages && !bio.isRookie && !californiaTie(bio)) return null;
 
-                    const scored = scoreCategories(season, lastSeason, career, last5, lastGame, lastVsOpp, teamPrefix, jerseyStr, bio);
-                    const storylines = pickBestCategories(scored, bio);
+                    const storylines = buildStorylines({
+                        season, lastSeason, lastSeasonLabel, career,
+                        last5, last5Games: (last5Raw || []).length, lastGame, lastVsOpp,
+                        teamPrefix, jersey: jerseyStr, bio
+                    });
 
                     if (storylines.length === 0) return null;
 
