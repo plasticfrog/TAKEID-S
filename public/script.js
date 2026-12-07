@@ -27,7 +27,7 @@ searchInput.addEventListener('keyup', (e) => {
 
 // --- POPULATE LIVE GAMES ---
 const gameSelect = document.getElementById('gameSelect');
-fetch('/api/games').then(res => res.json()).then(games => {
+TakeEngine.getGames().then(games => {
     gameSelect.innerHTML = '<option value="">-- Select a Live Game --</option>';
     games.forEach(g => { gameSelect.insertAdjacentHTML('beforeend', `<option value="${g.id}">${g.shortName} (${g.status})</option>`); });
 });
@@ -35,7 +35,7 @@ fetch('/api/games').then(res => res.json()).then(games => {
 // --- POPULATE ALL 30 TEAMS FOR PREGAME ---
 const awaySelect = document.getElementById('awayTeamSelect');
 const homeSelect = document.getElementById('homeTeamSelect');
-fetch('/api/teams').then(res => res.json()).then(teams => {
+TakeEngine.getTeams().then(teams => {
     teams.forEach(t => {
         const opt = `<option value="${t.id}">${t.name}</option>`;
         awaySelect.insertAdjacentHTML('beforeend', opt);
@@ -56,8 +56,7 @@ document.getElementById('pregameBtn').addEventListener('click', async () => {
     pregameResults.innerHTML = '';
     
     try {
-        const res = await fetch(`/api/pregame?away=${awayId}&home=${homeId}`);
-        const data = await res.json();
+        const data = await TakeEngine.getPregame(awayId, homeId);
         
         data.teams.forEach(team => {
             const teamDiv = document.createElement('div');
@@ -84,7 +83,7 @@ document.getElementById('pregameBtn').addEventListener('click', async () => {
             pregameResults.appendChild(teamDiv);
         });
         pregameStatus.textContent = "Storylines Generated.";
-    } catch (err) { pregameStatus.textContent = "Error generating storylines."; }
+    } catch (err) { pregameStatus.textContent = "Error generating storylines."; console.error(err); }
 });
 
 // --- LIVE TRACKER LOGIC ---
@@ -96,8 +95,7 @@ async function loadGame(gameId) {
     statusText.textContent = 'Loading box score...';
     trackerResults.innerHTML = '';
     try {
-        const res = await fetch(`/api/game/${gameId}`);
-        const data = await res.json();
+        const data = await TakeEngine.getGame(gameId);
 
         // Show score & clock
         const gi = data.gameInfo;
