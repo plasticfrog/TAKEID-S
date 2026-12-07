@@ -28,6 +28,27 @@ try {
     console.error("Error loading data.json:", err);
 }
 
+// --- ESPN REQUESTS ---
+// Every ESPN call goes through here. Browser-like headers, because ESPN's edge
+// has started answering bare server requests with an HTML page instead of
+// JSON; and a non-JSON answer throws with its status and opening text, so a
+// failure says what ESPN actually sent back.
+const ESPN_HEADERS = {
+    'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+    'Accept': 'application/json, text/plain, */*',
+    'Accept-Language': 'en-US,en;q=0.9'
+};
+
+async function espnFetch(url) {
+    const res = await fetch(url, { headers: ESPN_HEADERS });
+    const type = res.headers.get('content-type') || '';
+    if (!res.ok || !type.includes('json')) {
+        const body = (await res.text()).replace(/\s+/g, ' ').slice(0, 200);
+        throw new Error(`ESPN ${res.status} (${type || 'no content-type'}) for ${url}: ${body}`);
+    }
+    return res;
+}
+
 // --- THRESHOLDS ---
 const THRESHOLDS = {
     "PTS": 8, "REBS": 5, "ASSTS": 4,
@@ -64,7 +85,7 @@ async function fetchSeasonAverages(athleteIds) {
         const batch = stale.slice(i, i + 5);
         await Promise.all(batch.map(async (id) => {
             try {
-                const res = await fetch(`https://site.web.api.espn.com/apis/common/v3/sports/basketball/${LEAGUE}/athletes/${id}/stats`);
+                const res = await espnFetch(`https://site.web.api.espn.com/apis/common/v3/sports/basketball/${LEAGUE}/athletes/${id}/stats`);
                 const data = await res.json();
                 // Same season pick as pregame: this season's row once it has a
                 // real sample, null before that ("SEASON" shouldn't mean last year)
@@ -432,11 +453,11 @@ async function fetchPlayerStats(athleteId) {
     const base = `https://site.web.api.espn.com/apis/common/v3/sports/basketball/${LEAGUE}/athletes/${athleteId}`;
     try {
         const [statsRes, logRes, bioRes] = await Promise.all([
-            fetch(`${base}/stats`),
-            fetch(`${base}/gamelog`),
+            espnFetch(`${base}/stats`),
+            espnFetch(`${base}/gamelog`),
             // College only lives on the athlete root — the roster payload returns
             // an empty college object. Failing this shouldn't lose the player.
-            fetch(base).catch(() => null)
+            espnFetch(base).catch(() => null)
         ]);
         const statsData = await statsRes.json();
         const logData = await logRes.json();
@@ -970,7 +991,7 @@ function errorDetail(err) {
 // NEW: Endpoint to populate the 30 teams for the Pregame dropdown
 app.get('/api/teams', async (req, res) => {
     try {
-        const response = await fetch(`http://site.api.espn.com/apis/site/v2/sports/basketball/${LEAGUE}/teams?limit=30`);
+        const response = await espnFetch(`https://site.api.espn.com/apis/site/v2/sports/basketball/${LEAGUE}/teams?limit=30`);
         const data = await response.json();
         const teams = data.sports[0].leagues[0].teams.map(t => ({ id: t.team.id, name: t.team.displayName, abbrev: t.team.abbreviation }));
         teams.sort((a, b) => a.name.localeCompare(b.name));
@@ -989,8 +1010,8 @@ app.get('/api/pregame', async (req, res) => {
 
         // Fetch both rosters to get team abbreviations for opponent lookups
         const [awayRes, homeRes] = await Promise.all([
-            fetch(`http://site.api.espn.com/apis/site/v2/sports/basketball/${LEAGUE}/teams/${away}?enable=roster`),
-            fetch(`http://site.api.espn.com/apis/site/v2/sports/basketball/${LEAGUE}/teams/${home}?enable=roster`)
+            espnFetch(`https://site.api.espn.com/apis/site/v2/sports/basketball/${LEAGUE}/teams/${away}?enable=roster`),
+            espnFetch(`https://site.api.espn.com/apis/site/v2/sports/basketball/${LEAGUE}/teams/${home}?enable=roster`)
         ]);
         const awayData = (await awayRes.json()).team;
         const homeData = (await homeRes.json()).team;
@@ -1074,8 +1095,8 @@ app.get('/api/pregame', async (req, res) => {
 
 app.get('/api/games', async (req, res) => {
     try {
-        const url = `http://site.api.espn.com/apis/site/v2/sports/basketball/${LEAGUE}/scoreboard`;
-        const response = await fetch(url);
+        const url = `https://site.api.espn.com/apis/site/v2/sports/basketball/${LEAGUE}/scoreboard`;
+        const response = await espnFetch(url);
         const data = await response.json();
         
         const games = data.events.map(event => ({
@@ -1096,8 +1117,8 @@ app.get('/api/games', async (req, res) => {
 app.get('/api/game/:id', async (req, res) => {
     try {
         const gameId = req.params.id;
-        const url = `http://site.api.espn.com/apis/site/v2/sports/basketball/${LEAGUE}/summary?event=${gameId}`;
-        const response = await fetch(url);
+        const url = `https://site.api.espn.com/apis/site/v2/sports/basketball/${LEAGUE}/summary?event=${gameId}`;
+        const response = await espnFetch(url);
         const data = await response.json();
 
         const competition = data.header?.competitions?.[0];
