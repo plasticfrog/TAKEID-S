@@ -960,6 +960,13 @@ function withCalifornia(out, bio, codeFor) {
 
 // --- API ENDPOINTS ---
 
+// What actually went wrong, for the 500 response and the logs — "fetch failed"
+// alone hides the cause (DNS, refused connection, a blocked IP, ...).
+function errorDetail(err) {
+    const cause = err && err.cause;
+    return [err && err.message, cause && (cause.code || cause.message)].filter(Boolean).join(' — ');
+}
+
 // NEW: Endpoint to populate the 30 teams for the Pregame dropdown
 app.get('/api/teams', async (req, res) => {
     try {
@@ -969,7 +976,8 @@ app.get('/api/teams', async (req, res) => {
         teams.sort((a, b) => a.name.localeCompare(b.name));
         res.json(teams);
     } catch (err) { 
-        res.status(500).json({ error: "Failed to fetch teams" }); 
+        console.error("Failed to fetch teams:", errorDetail(err));
+        res.status(500).json({ error: "Failed to fetch teams", detail: errorDetail(err) }); 
     }
 });
 
@@ -1059,7 +1067,8 @@ app.get('/api/pregame', async (req, res) => {
         res.json({ teams: [awayTeam, homeTeam] });
     } catch (error) {
         console.error("Error processing pregame:", error);
-        res.status(500).json({ error: "Failed to process pregame" });
+        console.error("Failed to process pregame:", errorDetail(error));
+        res.status(500).json({ error: "Failed to process pregame", detail: errorDetail(error) });
     }
 });
 
@@ -1079,7 +1088,8 @@ app.get('/api/games', async (req, res) => {
         res.json(games);
     } catch (error) {
         console.error("Error fetching scoreboard:", error);
-        res.status(500).json({ error: "Failed to fetch games" });
+        console.error("Failed to fetch games:", errorDetail(error));
+        res.status(500).json({ error: "Failed to fetch games", detail: errorDetail(error) });
     }
 });
 
@@ -1227,7 +1237,8 @@ app.get('/api/game/:id', async (req, res) => {
 
     } catch (error) {
         console.error("Error processing game:", error);
-        res.status(500).json({ error: "Failed to process game" });
+        console.error("Failed to process game:", errorDetail(error));
+        res.status(500).json({ error: "Failed to process game", detail: errorDetail(error) });
     }
 });
 
